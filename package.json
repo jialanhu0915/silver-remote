@@ -2,6 +2,7 @@
   "name": "silver-remote",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "description": "Reusable SSH master connection held inside WSL, driven from a Windows Node CLI, plus an optional Pi extension adapter that calls that CLI.",
   "type": "module",
   "bin": {
