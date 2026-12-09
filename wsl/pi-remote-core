@@ -1,0 +1,465 @@
+#!/usr/bin/env bash
+# pi-remote WSL kernel: holds exactly one SSH master connection per identity and
+# reuses it. Invoked by the Windows CLI as
+#   wsl.exe [--distribution NAME] --exec bash <this-file> <command> [options] [-- args]
+#
+# The caller passes resolved connection parameters; this file never reads a
+# profile of its own, never prompts for a password outside `start`, and never
+# opens a connection from `exec`.
+#
+# Hardening carried over from the original temp-ssh.sh:
+#   * runtime dir: 0700, owned by the current uid, must not be a symlink;
+#     every command that touches the socket verifies it first, and only `start`
+#     may create it
+#   * umask 077 for everything this process creates
+#   * socket name derived from the connection identity, not the profile name
+#   * ssh always runs with -F /dev/null: ~/.ssh/config is not trusted
+#   * no agent / X11 / port forwarding
+#   * StrictHostKeyChecking=yes against the Windows known_hosts, UpdateHostKeys=no
+#   * only keyboard-interactive and password authentication
+#   * start needs a TTY; exec requires a live master (ProxyCommand=false)
+#   * keepalives so a dead link expires on its own
+set -u -o pipefail
+umask 077
+
+PROG=pi-remote
+DEFAULT_PERSIST=30m
+
+profile=""
+user=""
+host=""
+port="22"
+persist=""
+known_hosts_win=""
+expect_distribution=""
+declare -a SSH_COMMON=()
+declare -a EXEC_ARGS=()
+
+die() {
+  printf '%s: %s\n' "$PROG" "$*" >&2
+  exit 1
+}
+
+usage_die() {
+  printf '%s: %s\n' "$PROG" "$*" >&2
+  exit 2
+}
+
+usage() {
+  cat <<'EOF'
+pi-remote WSL kernel (usually called through the Windows `pi-remote` CLI)
+
+Usage: pi-remote-core <start|status|exec|stop> [options] [-- COMMAND...]
+
+Options:
+  --profile NAME             profile name, used in messages only
+  --user USER                SSH login name
+  --host HOST                SSH host name or address
+  --port PORT                SSH port (default 22)
+  --known-hosts-win PATH     Windows known_hosts file; converted with wslpath
+                             (required for start, unused by status/stop/exec)
+  --expect-distribution NAME fail unless running inside this WSL distribution
+  --persist TIME             start only: ControlPersist value (default 30m),
+                             ssh time format such as 30s, 1h30m, 1d
+
+Socket: /run/user/<uid>/pi-remote/<first 16 hex of sha256(distro|user|host|port)>
+EOF
+}
+
+need_value() {
+  local count=$1 option=$2
+  (( count >= 2 )) || usage_die "$option requires a value"
+}
+
+parse_args() {
+  local command=$1
+  shift
+  while (( $# > 0 )); do
+    case $1 in
+      -h|--help|help)
+        usage
+        exit 0
+        ;;
+      --)
+        shift
+        EXEC_ARGS=("$@")
+        return 0
+        ;;
+      --profile)
+        need_value "$#" "$1"; profile=$2; shift 2 ;;
+      --user)
+        need_value "$#" "$1"; user=$2; shift 2 ;;
+      --host)
+        need_value "$#" "$1"; host=$2; shift 2 ;;
+      --port)
+        need_value "$#" "$1"; port=$2; shift 2 ;;
+      --persist)
+        need_value "$#" "$1"; persist=$2; shift 2 ;;
+      --known-hosts-win)
+        need_value "$#" "$1"; known_hosts_win=$2; shift 2 ;;
+      --expect-distribution)
+        need_value "$#" "$1"; expect_distribution=$2; shift 2 ;;
+      -*)
+        usage_die "unknown option '$1' for '$command'" ;;
+      *)
+        if [[ $command == exec ]]; then
+          EXEC_ARGS=("$@")
+          return 0
+        fi
+        usage_die "unexpected argument '$1' for '$command'"
+        ;;
+    esac
+  done
+}
+
+validate_args() {
+  local command=$1
+  [[ -n $user ]] || usage_die "--user is required"
+  [[ -n $host ]] || usage_die "--host is required"
+  # The Windows known_hosts file is only needed to create a master; reusing or
+  # closing an existing channel must not depend on it.
+  if [[ $command == start ]]; then
+    [[ -n $known_hosts_win ]] || usage_die "--known-hosts-win is required for 'start'"
+  fi
+
+  [[ $user =~ ^[^[:space:]-][^[:space:]]*$ ]] ||
+    usage_die "--user must not be empty, contain whitespace or start with '-'"
+  [[ $host =~ ^[^[:space:]-][^[:space:]]*$ ]] ||
+    usage_die "--host must not be empty, contain whitespace or start with '-'"
+  [[ $port =~ ^[0-9]+$ ]] || usage_die "--port must be numeric"
+  local port_number=$((10#$port))
+  (( port_number >= 1 && port_number <= 65535 )) ||
+    usage_die "--port must be between 1 and 65535"
+
+  if [[ -n $expect_distribution ]]; then
+    local actual=${WSL_DISTRO_NAME:-}
+    [[ $actual == "$expect_distribution" ]] ||
+      die "running in WSL distribution '${actual:-unknown}' but the profile expects '$expect_distribution'; refusing to use or create a channel in another distribution"
+  fi
+
+  if [[ $command == start ]]; then
+    [[ -n $persist ]] || persist=$DEFAULT_PERSIST
+    # ssh time format: one or more <number><unit?> components, unit s/m/h/d/w.
+    [[ $persist =~ ^(yes|no|([0-9]+[smhdwSMHDW]?)+)$ ]] ||
+      usage_die "--persist must be an ssh time value like '30m', '1h30m' or 'yes'/'no' (got '$persist')"
+  fi
+}
+
+runtime_dir() {
+  if [[ -n ${PI_REMOTE_RUNTIME_DIR:-} ]]; then
+    printf '%s' "$PI_REMOTE_RUNTIME_DIR"
+    return 0
+  fi
+  printf '/run/user/%s/pi-remote' "$(id -u)"
+}
+
+# Verify an existing runtime dir. Never creates anything.
+# Returns 1 when the directory does not exist yet (so there is nothing to reuse);
+# dies when it exists but is unsafe. Anything that could have been prepared by
+# another user (symlink, foreign owner, loose mode) is a hard error: this
+# directory holds the control socket, so trusting it would hand the channel to
+# whoever created it.
+verify_runtime_dir() {
+  local dir owner mode
+  dir=$(runtime_dir)
+
+  [[ -L $dir ]] && die "runtime dir $dir is a symlink; refusing to use it"
+  [[ -e $dir ]] || return 1
+
+  [[ -d $dir ]] || die "runtime dir $dir is not a directory"
+  owner=$(stat -c %u -- "$dir") || die "cannot stat $dir"
+  [[ $owner == "$(id -u)" ]] ||
+    die "runtime dir $dir is owned by uid $owner, expected $(id -u); refusing to use it"
+  mode=$(stat -c %a -- "$dir") || die "cannot stat $dir"
+  [[ $mode == 700 ]] ||
+    die "runtime dir $dir has mode $mode, expected 700; fix it with: chmod 700 '$dir'"
+  return 0
+}
+
+# Create the runtime dir if it is missing, then verify it. Only `start` may
+# create the directory; status/stop/exec never do.
+ensure_runtime_dir() {
+  local dir parent owner
+  if verify_runtime_dir; then
+    return 0
+  fi
+
+  dir=$(runtime_dir)
+  parent=$(dirname -- "$dir")
+  [[ -d $parent ]] ||
+    die "runtime parent $parent does not exist; refusing to create it (set PI_REMOTE_RUNTIME_DIR to a directory you own)"
+  [[ -L $parent ]] && die "runtime parent $parent is a symlink; refusing to use it"
+  owner=$(stat -c %u -- "$parent") || die "cannot stat $parent"
+  [[ $owner == "$(id -u)" ]] ||
+    die "runtime parent $parent is owned by uid $owner, expected $(id -u); refusing to create $dir"
+
+  mkdir -m 0700 -- "$dir" || die "cannot create runtime dir $dir"
+  verify_runtime_dir || die "runtime dir $dir disappeared while starting"
+  return 0
+}
+
+# Unix socket paths are limited to ~107 bytes, so the identity is hashed. The
+# distribution is part of the key: the same profile used from another
+# distribution gets another socket instead of inheriting a foreign channel.
+control_socket() {
+  local distro=${WSL_DISTRO_NAME:-unknown} identity digest
+  identity=$(printf '%s|%s|%s|%s' "$distro" "$user" "$host" "$port")
+  digest=$(printf '%s' "$identity" | sha256sum) || die "sha256sum failed"
+  digest=${digest%%[[:space:]]*}
+  printf '%s/%s' "$(runtime_dir)" "${digest:0:16}"
+}
+
+resolve_known_hosts() {
+  local win=$1 wsl
+  if [[ $win == /* ]]; then
+    wsl=$win
+  else
+    wsl=$(wslpath -u -- "$win") || die "cannot convert Windows path to a WSL path: $win"
+  fi
+  [[ -n $wsl ]] || die "cannot convert Windows path to a WSL path: $win"
+  case $wsl in
+    *'"'*) die "known_hosts path contains a double quote, which an ssh -o value cannot carry: $wsl" ;;
+    *$'\n'*|*$'\r'*) die "known_hosts path contains a line break: refusing to use it" ;;
+  esac
+  [[ -e $wsl ]] ||
+    die "known_hosts file not found: $win (WSL path: $wsl); add the host key yourself, pi-remote never writes known_hosts"
+  [[ -f $wsl ]] || die "known_hosts is not a regular file: $win (WSL path: $wsl)"
+  [[ -r $wsl ]] || die "known_hosts is not readable: $wsl"
+  printf '%s' "$wsl"
+}
+
+build_common_opts() {
+  local known_hosts=${1:-}
+  SSH_COMMON=(
+    -F /dev/null
+    -o StrictHostKeyChecking=yes
+    -o UpdateHostKeys=no
+    -o ForwardAgent=no
+    -o ForwardX11=no
+    -o ForwardX11Trusted=no
+    -o ClearAllForwardings=yes
+    -o PreferredAuthentications=keyboard-interactive,password
+    -o PubkeyAuthentication=no
+    -o PasswordAuthentication=yes
+    -o KbdInteractiveAuthentication=yes
+    -o ServerAliveInterval=45
+    -o ServerAliveCountMax=3
+  )
+  # A host key is only verified when a connection is established, so only
+  # `start` gets the Windows known_hosts file. Reuse never reads it.
+  if [[ -n $known_hosts ]]; then
+    SSH_COMMON+=( -o "UserKnownHostsFile=\"$known_hosts\"" )
+  fi
+}
+
+master_alive() {
+  local socket=$1
+  ssh "${SSH_COMMON[@]}" \
+    -o BatchMode=yes \
+    -o ProxyCommand=false \
+    -o ControlMaster=no \
+    -o "ControlPath=$socket" \
+    -p "$port" -l "$user" \
+    -O check "$host" >/dev/null 2>&1
+}
+
+cmd_start() {
+  # Password prompts need a real terminal. This guard is not an identity check:
+  # anything holding a TTY can pass it. It runs before any other start-only
+  # input check so the diagnostic names the first thing the user must fix.
+  [[ -t 0 && -t 1 ]] || die "Open start in an interactive terminal."
+
+  # Only creating a master needs the Windows known_hosts file (and the WSL path
+  # conversion), so it is resolved here and nowhere else.
+  local known_hosts socket
+  known_hosts=$(resolve_known_hosts "$known_hosts_win") || exit $?
+  build_common_opts "$known_hosts"
+
+  ensure_runtime_dir
+  socket=$(control_socket) || exit $?
+
+  if [[ -e $socket ]] && master_alive "$socket"; then
+    printf '%s: master already running for profile %s; stop it first to change settings.\n' \
+      "$PROG" "${profile:-<unnamed>}"
+    return 0
+  fi
+
+  ssh "${SSH_COMMON[@]}" \
+    -M -N -f \
+    -o ControlMaster=yes \
+    -o "ControlPath=$socket" \
+    -o "ControlPersist=$persist" \
+    -p "$port" -l "$user" "$host"
+  local rc=$?
+  if (( rc != 0 )); then
+    printf '%s: start failed (ssh exit %s); no master was created.\n' "$PROG" "$rc" >&2
+    if (( rc == 255 )); then
+      printf '%s: check host key and authentication settings; the host key must already be in the Windows known_hosts file (pi-remote never writes it).\n' "$PROG" >&2
+    fi
+    return "$rc"
+  fi
+
+  # ssh -f can report success and still lose the master immediately.
+  if ! master_alive "$socket"; then
+    printf '%s: ssh reported success but no master answers on %s; see the ssh output above.\n' \
+      "$PROG" "$socket" >&2
+    return 1
+  fi
+
+  printf '%s: master running (profile %s, persist=%s idle timeout).\n' \
+    "$PROG" "${profile:-<unnamed>}" "$persist"
+  return 0
+}
+
+cmd_status() {
+  local socket rc
+  socket=$(control_socket) || exit $?
+  # Verify the directory that holds the socket before touching anything in it.
+  # Reuse must never create it, and an unsafe one is fatal.
+  if ! verify_runtime_dir; then
+    printf '%s: no master channel for profile %s (runtime dir %s does not exist); run: pi-remote start --profile %s\n' \
+      "$PROG" "${profile:-<unnamed>}" "$(runtime_dir)" "${profile:-<name>}" >&2
+    return 1
+  fi
+  # Presence of the control path is enough to ask ssh; ssh decides liveness.
+  if [[ ! -e $socket ]]; then
+    printf '%s: no master channel for profile %s; run: pi-remote start --profile %s\n' \
+      "$PROG" "${profile:-<unnamed>}" "${profile:-<name>}" >&2
+    return 1
+  fi
+
+  ssh "${SSH_COMMON[@]}" \
+    -o BatchMode=yes \
+    -o ProxyCommand=false \
+    -o ControlMaster=no \
+    -o "ControlPath=$socket" \
+    -p "$port" -l "$user" \
+    -O check "$host"
+  rc=$?
+  if (( rc != 0 )); then
+    printf '%s: master does not answer for profile %s; run: pi-remote start --profile %s\n' \
+      "$PROG" "${profile:-<unnamed>}" "${profile:-<name>}" >&2
+    return "$rc"
+  fi
+
+  printf '%s: master running (profile %s).\n' "$PROG" "${profile:-<unnamed>}"
+  return 0
+}
+
+cmd_stop() {
+  local socket rc
+  socket=$(control_socket) || exit $?
+  if ! verify_runtime_dir; then
+    printf '%s: no master channel for profile %s (runtime dir %s does not exist); nothing to stop.\n' \
+      "$PROG" "${profile:-<unnamed>}" "$(runtime_dir)" >&2
+    return 1
+  fi
+  if [[ ! -e $socket ]]; then
+    printf '%s: no master channel for profile %s; nothing to stop.\n' \
+      "$PROG" "${profile:-<unnamed>}" >&2
+    return 1
+  fi
+
+  ssh "${SSH_COMMON[@]}" \
+    -o BatchMode=yes \
+    -o ProxyCommand=false \
+    -o ControlMaster=no \
+    -o "ControlPath=$socket" \
+    -p "$port" -l "$user" \
+    -O exit "$host"
+  rc=$?
+  if (( rc != 0 )); then
+    printf '%s: stop failed (ssh exit %s) for profile %s.\n' "$PROG" "$rc" "${profile:-<unnamed>}" >&2
+    return "$rc"
+  fi
+
+  printf '%s: master stopped (profile %s).\n' "$PROG" "${profile:-<unnamed>}"
+  return 0
+}
+
+# ARGV -> one command string for the remote shell. Each argument is single
+# quoted so spaces, quotes and newlines survive; printf -v avoids the newline
+# trimming of command substitution.
+join_quoted() {
+  local out="" arg quoted
+  for arg in "$@"; do
+    printf -v quoted "'%s'" "${arg//\'/\'\\\'\'}"
+    out+="${out:+ }$quoted"
+  done
+  printf '%s' "$out"
+}
+
+cmd_exec() {
+  (( $# > 0 )) || usage_die "exec requires a command"
+
+  local socket remote_command rc
+  socket=$(control_socket) || exit $?
+  # Verify the socket's directory before touching it; a reuse must not create it.
+  if ! verify_runtime_dir; then
+    printf '%s: no master channel for profile %s (runtime dir %s does not exist); run: pi-remote start --profile %s\n' \
+      "$PROG" "${profile:-<unnamed>}" "$(runtime_dir)" "${profile:-<name>}" >&2
+    return 1
+  fi
+  if [[ ! -e $socket ]]; then
+    printf '%s: no master channel for profile %s (control path %s is missing); run: pi-remote start --profile %s\n' \
+      "$PROG" "${profile:-<unnamed>}" "$socket" "${profile:-<name>}" >&2
+    return 1
+  fi
+
+  remote_command=$(join_quoted "$@")
+
+  # -T, BatchMode and ProxyCommand=false make reuse the only option: if the
+  # master is gone this fails instead of opening a new connection, and stdin is
+  # never consumed by an authentication prompt.
+  ssh "${SSH_COMMON[@]}" \
+    -T \
+    -o BatchMode=yes \
+    -o ProxyCommand=false \
+    -o ControlMaster=no \
+    -o "ControlPath=$socket" \
+    -p "$port" -l "$user" \
+    "$host" "$remote_command"
+  rc=$?
+
+  # 255 is ambiguous: it is ssh's own failure code, but ssh also forwards the
+  # remote command's exit status, so a remote command that exits 255 is
+  # indistinguishable from a channel ssh could not use. Say what is unknown
+  # instead of blaming one side; never claim the command did not run.
+  if (( rc == 255 )); then
+    printf '%s: exit 255 through the master channel for profile %s; ssh could not use the channel or the remote command itself exited 255, so this does not tell you whether the command ran.\n' \
+      "$PROG" "${profile:-<unnamed>}" >&2
+    printf '%s: check with: pi-remote status --profile %s; to reopen the channel run: pi-remote start --profile %s\n' \
+      "$PROG" "${profile:-<name>}" "${profile:-<name>}" >&2
+  fi
+  return "$rc"
+}
+
+main() {
+  (( $# > 0 )) || usage_die "missing command (start|status|exec|stop)"
+
+  local command=$1
+  case $command in
+    -h|--help|help) usage; exit 0 ;;
+    start|status|exec|stop) ;;
+    *) usage_die "unknown command '$command'" ;;
+  esac
+
+  parse_args "$@"
+  validate_args "$command"
+
+  command -v ssh >/dev/null 2>&1 || die "ssh not found in this WSL distribution"
+  command -v sha256sum >/dev/null 2>&1 || die "sha256sum not found in this WSL distribution"
+
+  # Reuse paths (status/stop/exec) never read known_hosts, so the common options
+  # are built without it; start adds it after its TTY guard.
+  build_common_opts ""
+
+  case $command in
+    start) cmd_start ;;
+    status) cmd_status ;;
+    stop) cmd_stop ;;
+    exec) cmd_exec ${EXEC_ARGS[@]+"${EXEC_ARGS[@]}"} ;;
+  esac
+}
+
+main "$@"

@@ -1,0 +1,5 @@
+#!/usr/bin/env node
+// Windows entry point. Run as: node bin/pi-remote <command> [options]
+import { main } from "../src/cli.js";
+
+process.exitCode = await main(process.argv.slice(2));

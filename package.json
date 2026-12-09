@@ -1,0 +1,20 @@
+{
+  "name": "silver-pi-remote",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Reusable SSH master connection held inside WSL, driven from a Windows Node CLI, plus an optional Pi extension adapter that calls that CLI.",
+  "type": "module",
+  "bin": {
+    "pi-remote": "bin/pi-remote"
+  },
+  "pi": {
+    "extensions": ["./adapters/pi/index.js"]
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
+
