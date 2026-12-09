@@ -1,3 +1,6 @@
 # Scratch space and installed dependencies are not part of the project.
 .scratch/
 node_modules/
+
+# Local connection profiles: identity only, but never part of the repository.
+config.toml

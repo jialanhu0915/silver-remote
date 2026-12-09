@@ -9,12 +9,13 @@
 - **依赖方向单向**：CLI 与内核不依赖 Pi；扩展只是 CLI 的普通子进程调用方，不 import `src/`、不读 profile、不直接碰 WSL 或 ssh。
 - **不是** SDK、不是 MCP server、没有自动化 agent、没有发布安装包、没有常驻服务；唯一的常驻物是 `start` 建起的那条 SSH master，由 WSL 内核持有。
 
-命名：项目名是 `silver-remote`；**对外 CLI 命令名仍是 `pi-remote`**（`bin/pi-remote`、`--help` 文案、所有命令行示例都用它），配置文件与环境变量也留在 `pi-remote` 这个命名空间下（`%APPDATA%\pi-remote\config.toml`、`PI_REMOTE_CONFIG`）。改名只改项目名，不动这条已公开的命令。
+命名：项目名是 `silver-remote`；**对外 CLI 命令名仍是 `pi-remote`**（`bin/pi-remote`、`--help` 文案、所有命令行示例都用它），配置文件命名空间仍是 `pi-remote`（`config.toml`、`PI_REMOTE_CONFIG`）。改名只改项目名，不动这条已公开的命令。
 
 ## 组成
 
 ```
 bin/pi-remote             Windows 入口（node bin/pi-remote ...）
+config.example.toml       配置模板（复制成 config.toml 再填；config.toml 不入库）
 src/cli.js                命令分发、argv 构造
 src/config.js             profile 读取与校验
 src/toml.js              受限 TOML 解析（无第三方依赖）
@@ -41,8 +42,16 @@ CLI 与内核自身都不解析另一侧的配置：CLI 读 Windows 侧的 profi
 
 ### 配置
 
-`%APPDATA%\pi-remote\config.toml`（可用环境变量 `PI_REMOTE_CONFIG` 指向别的文件）。
-文件只读不写，**不存密码**。
+`config.toml`，与 `package.json` 同级（可用环境变量 `PI_REMOTE_CONFIG` 指向别的文件）。
+文件只读不写，**不存密码**。路径跟着检出目录走，不写用户目录、不依赖当前 cwd。
+
+仓库里只提供 `config.example.toml`；它不会被自动读取，先复制一份再填：
+
+```powershell
+Copy-Item ./config.example.toml ./config.toml
+```
+
+`config.toml` 已在 `.gitignore` 里，不会被提交。
 
 ```toml
 default_profile = "work"
@@ -106,7 +115,7 @@ pi -e C:\src\silver-remote\adapters\pi\index.js --remote full --remote-profile w
 |---|---|
 | 入口 | `node <检出目录的绝对路径>/bin/pi-remote <command> [options] -- <remote argv...>`。不假定全局安装、`npm link`、PATH 或 cwd：入口与配置都按绝对路径给。 |
 | 运行平台 | 仍然是 Windows + WSL2。CLI 通过 `wsl.exe` 调 WSL 内核，不是 Linux/macOS 程序，也不该在 WSL 内部再调用自己。 |
-| 配置 | 默认 `%APPDATA%\pi-remote\config.toml`；用环境变量 `PI_REMOTE_CONFIG=<绝对路径>` 指向调用方自己的配置，不必写用户目录。 |
+| 配置 | 默认 `<检出目录>/config.toml`（与 `bin/` 同级）；用环境变量 `PI_REMOTE_CONFIG=<绝对路径>` 指向调用方自己的配置。 |
 | argv | 逐参数原样转发，不经本地 shell、不拼命令行字符串。需要通配符、管道、重定向等**远端 shell 语法**时必须显式调用远端 shell：`-- sh -c '...'`。 |
 | stdin/stdout | 原始字节流。stdin 原样成为远端命令的 stdin（二进制安全、永不作为命令解析）；stdout 只有远端命令的 stdout。 |
 | stderr | 独立。远端命令的 stderr、ssh/内核诊断、`wsl.exe` 自己的 localhost 告警都在这里；不要把 stderr 并进 stdout 再解析。 |
@@ -128,7 +137,7 @@ NODE = r"C:\Program Files\nodejs\node.exe"        # 或 PATH 上的 node
 CLI = r"C:\src\silver-remote\bin\pi-remote"       # 绝对路径：与 cwd 无关
 CONFIG = r"C:\src\my-tool\pi-remote.toml"            # 调用方自己的 profile
 
-# 用 PI_REMOTE_CONFIG 指向自己的配置，避免依赖 %APPDATA%
+# 用 PI_REMOTE_CONFIG 指向自己的配置，不依赖默认的检出目录
 env = dict(os.environ, PI_REMOTE_CONFIG=CONFIG)
 
 # 一条命令：argv 逐项转发。不要用 shell=True——那会重新引入本地引号问题；

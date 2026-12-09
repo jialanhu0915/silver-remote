@@ -1,0 +1,9 @@
+default_profile = "work"
+
+[profiles.work]
+# wsl_distribution = "Your-Distro"     # optional: omit to use the WSL default distro
+user = "<remote-user>"
+host = "<remote-host>"
+port = 22
+known_hosts = 'C:\Users\<you>\.ssh\known_hosts'
+persist = "30m"

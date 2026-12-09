@@ -1,6 +1,7 @@
 // pi-remote command line front end (Windows side).
 //
-// Reads the profile from %APPDATA%\pi-remote\config.toml, resolves the connection
+// Reads the profile from config.toml beside this package (or the file named by
+// PI_REMOTE_CONFIG), resolves the connection
 // parameters, and hands them to the WSL kernel as argv. The CLI itself never
 // talks to ssh and never opens a connection.
 
@@ -34,7 +35,7 @@ Commands:
   stop     Ask the master to exit.
 
 Options:
-  --profile NAME   Profile from %APPDATA%\\pi-remote\\config.toml.
+  --profile NAME   Profile from config.toml beside the package.
                    Default: default_profile, or the only defined profile.
   --persist TIME   start only. ssh ControlPersist value; default from the
                    profile, otherwise 30m. ssh time format, e.g. 30s, 1h30m, 1d.
@@ -63,7 +64,7 @@ Semantics:
   Exposed commands are not a permission boundary: exec runs with the full
   rights of the SSH account behind the profile.
 
-Config: %APPDATA%\\pi-remote\\config.toml (override with PI_REMOTE_CONFIG).
+Config: config.toml beside this package (override with PI_REMOTE_CONFIG).
 Format and hardening notes: see README.md.
 `;
 

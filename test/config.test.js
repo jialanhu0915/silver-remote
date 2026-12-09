@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { CliError } from "../src/errors.js";
 import {
   CONFIG_PATH_ENV,
+  DEFAULT_CONFIG_PATH,
   DEFAULT_PERSIST,
   DEFAULT_PORT,
   configPath,
@@ -25,16 +26,10 @@ host = "hb"
 known_hosts = 'C:\\kh'
 `;
 
-test("config path comes from APPDATA and can be overridden", () => {
-  assert.equal(
-    configPath({ APPDATA: "C:\\Users\\tester\\AppData\\Roaming" }),
-    join("C:\\Users\\tester\\AppData\\Roaming", "pi-remote", "config.toml"),
-  );
-  assert.equal(configPath({ [CONFIG_PATH_ENV]: "D:\\cfg\\config.toml", APPDATA: "x" }), "D:\\cfg\\config.toml");
-  assert.throws(
-    () => configPath({}),
-    (err) => err instanceof CliError && /APPDATA is not set/.test(err.message),
-  );
+test("config path defaults beside the package and can be overridden", () => {
+  assert.equal(configPath({}), DEFAULT_CONFIG_PATH);
+  assert.equal(configPath({ APPDATA: "C:\\ignored" }), DEFAULT_CONFIG_PATH);
+  assert.equal(configPath({ [CONFIG_PATH_ENV]: "D:\\cfg\\config.toml" }), "D:\\cfg\\config.toml");
 });
 
 test("a missing config file is an error that names the path", (t) => {

@@ -1,4 +1,4 @@
-// Profile configuration: %APPDATA%\pi-remote\config.toml
+// Profile configuration: config.toml next to this package (overridable).
 //
 // The file is read-only for this tool. It never contains passwords and is never
 // written by the CLI. Shape:
@@ -18,7 +18,8 @@
 // ~/.ssh inside WSL.
 
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { CliError } from "./errors.js";
 import { parseToml, TomlError } from "./toml.js";
@@ -35,16 +36,18 @@ const PERSIST_PATTERN = /^(?:yes|no|(?:[0-9]+[smhdwSMHDW]?)+)$/;
 // a user or host name.
 const SAFE_TOKEN_PATTERN = /^[^\s-][^\s]*$/;
 
+// The default lives beside the package itself, so a checkout keeps its profiles
+// in one place regardless of the caller's working directory or drive layout.
+export const DEFAULT_CONFIG_PATH = join(
+  dirname(fileURLToPath(import.meta.url)),
+  "..",
+  "config.toml",
+);
+
 export function configPath(env) {
   const override = env[CONFIG_PATH_ENV];
   if (override !== undefined && override !== "") return override;
-  const appData = env.APPDATA;
-  if (!appData) {
-    throw new CliError(
-      `cannot locate config.toml: APPDATA is not set. Set ${CONFIG_PATH_ENV} to the profile file, or run on Windows with APPDATA defined.`,
-    );
-  }
-  return join(appData, "pi-remote", "config.toml");
+  return DEFAULT_CONFIG_PATH;
 }
 
 export function loadConfig(env) {

@@ -28,7 +28,7 @@ silver-remote/
 
 **WSL 发行版不硬编码。** profile 可选配置 `wsl_distribution`：未设置时使用 WSL 当前默认发行版；设置时用 `wsl.exe --distribution <name>` 显式选择。配置中只写用户自己的发行版名，不把任何具体发行版名称写进默认值、脚本或通用文档。不同发行版的文件系统和 socket 相互隔离，认证与后续复用必须解析到同一发行版；若用户更改 WSL 默认发行版，旧通道不会迁移，连接检查失败时必须报错，不能静默在另一个发行版重连。
 
-**配置放 Windows 用户目录。** `%APPDATA%\\pi-remote\\config.toml` 是 CLI 与 extension 共用的 profile 配置，保存别名、可选 WSL 发行版、远端身份、known_hosts 路径和 persist 默认值，不保存密码。这样 extension 无需先猜某个发行版或登录 WSL 才能找到 profile。WSL 内核只接收已解析的连接参数，不自行解析另一份 profile。
+**配置放包目录。** `config.toml`（与 `package.json` 同级）是 CLI 与 extension 共用的 profile 配置，保存别名、可选 WSL 发行版、远端身份、known_hosts 路径和 persist 默认值，不保存密码。（历史决定是放 `%APPDATA%`；现已改为跟着检出目录走，见 README。）这样 extension 无需先猜某个发行版或登录 WSL 才能找到 profile。WSL 内核只接收已解析的连接参数，不自行解析另一份 profile。
 
 ## 3. 连接身份与 socket 命名
 
@@ -41,7 +41,7 @@ socket = $dir/<sha256(wsl_distribution|user|host|port) 前 16 位>
 
 - 使用哈希可避免在 socket 路径中放明文身份并控制路径长度；16 位十六进制只是 64-bit 截断，若同时支持大量 profile，应评估更长截断值。
 - profile 改指向另一台机器会得到另一个 socket；但哈希**不验证现有 master 的连接配置**。会话必须固定已解析的 profile/连接参数，身份字段及配置变更语义仍需定义，不能声称哈希单独消除了旧连接误复用。
-- `%APPDATA%\\pi-remote\\config.toml` 里的 profile 是「别名 → 可选 WSL 发行版 + 远端身份三元组 + known_hosts 路径」的映射表；不存密码。
+- `config.toml` 里的 profile 是「别名 → 可选 WSL 发行版 + 远端身份三元组 + known_hosts 路径」的映射表；不存密码。
 
 保留原脚本的全部加固语义：
 
