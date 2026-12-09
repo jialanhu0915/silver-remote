@@ -319,7 +319,7 @@ export function createRemoteExecTool({
 // exception, and the built-in tools would stay in place).
 export function registerSilverPiRemote(pi, deps) {
   pi.registerFlag("remote", {
-    description: `silver-pi-remote tier: 'exec' adds remote_exec, 'full' routes read/write/edit/bash and ! / !! to the remote host.`,
+    description: `silver-remote tier: 'exec' adds remote_exec, 'full' routes read/write/edit/bash and ! / !! to the remote host.`,
     type: "string",
   });
   pi.registerFlag("remote-profile", {
@@ -347,7 +347,7 @@ export function registerSilverPiRemote(pi, deps) {
       if (selection.tier !== FULL_TIER) {
         // Nothing was promised for this value, so nothing is taken over: no
         // remote tool exists and the refusal is not swallowed.
-        if (ctx?.hasUI) ctx.ui.notify(`silver-pi-remote: ${selection.message}`, "error");
+        if (ctx?.hasUI) ctx.ui.notify(`silver-remote: ${selection.message}`, "error");
         throw new Error(selection.message);
       }
       // full was requested: keep the routing, fail every call closed. The reason
@@ -364,7 +364,7 @@ export function registerSilverPiRemote(pi, deps) {
       pi.registerTool(createRemoteExecTool({ ...deps, profile: selection.profile }));
       if (ctx?.hasUI) {
         ctx.ui.notify(
-          `silver-pi-remote: remote_exec enabled for profile "${selection.profile}"`,
+          `silver-remote: remote_exec enabled for profile "${selection.profile}"`,
           "info",
         );
       }
@@ -395,7 +395,7 @@ function startFullSession(pi, deps, ctx, state) {
   });
   if (ctx?.hasUI) {
     ctx.ui.notify(summarizeFullSession(state), state.failure ? "error" : "info");
-    ctx.ui.setStatus?.("silver-pi-remote", fullStatusText(state, ctx.ui.theme));
+    ctx.ui.setStatus?.("silver-remote", fullStatusText(state, ctx.ui.theme));
   }
 }
 

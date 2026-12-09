@@ -223,7 +223,7 @@ test("--remote full --remote-profile <name> --remote-cwd <dir> states its target
     (record) => record.type === "extension_ui_request" && record.method === "setStatus",
   );
   assert.ok(status, `expected a footer status, got: ${result.stdout}`);
-  assert.equal(status.statusKey, "silver-pi-remote");
+  assert.equal(status.statusKey, "silver-remote");
   assert.match(status.statusText, /"work"/);
   assert.match(status.statusText, /\/srv\/app/);
 

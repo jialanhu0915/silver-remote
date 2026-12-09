@@ -580,7 +580,7 @@ test("--remote full wires the tools, the footer and the system prompt", async (t
     !/@/.test(notes[0].message),
     "the notification names the alias only, never an account or a host",
   );
-  assert.equal(statuses[0].key, "silver-pi-remote");
+  assert.equal(statuses[0].key, "silver-remote");
   assert.match(statuses[0].text, /"work"/);
   assert.match(statuses[0].text, /remote/);
   assert.equal(spawn.calls.length, 0, "starting a session must not touch the remote side");

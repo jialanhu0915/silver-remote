@@ -1,6 +1,8 @@
-# silver-pi-remote 设计稿 v1
+# silver-remote 设计稿 v1
 
 状态：**设计定稿，未实现**。代码一行未写。
+
+> 本文件是历史设计记录：设计已实现，当前范围与行为以 README 为准。
 
 ## 1. 目标
 
@@ -14,7 +16,7 @@
 ## 2. 形态：一层内核 + 一层适配
 
 ```
-silver-pi-remote/
+silver-remote/
 ├── bin/pi-remote       # Windows Node CLI：读取 profile，并通过 argv 调用 wsl.exe
 ├── wsl/pi-remote-core  # WSL 侧 bash 内核（temp-ssh.sh 的演进）
 ├── src/index.ts        # pi extension（Windows 侧 pi 进程内）
@@ -85,6 +87,8 @@ pi-remote exec    [--profile NAME] COMMAND
 | `--remote full` | `read` `write` `edit` `bash` + `user_bash`（`!`） | 全部作用在远端 |
 
 **未接管的工具必须不可用，绝不回落本机。** 手段是 `pi.setActiveTools()` 把不接管的工具从 active set 摘掉，而不是留一个会落回本地的同名工具 —— 后者会让模型以为在改远端、实际改的是本地路径。这是本设计里最容易写错的一处。
+
+> 已由实现更新：`browse` 档未实现（给了就明确报错），实际档位与行为见 README。
 
 **术语纪律**：`browse` 不是"只读权限"，只是"插件没暴露 shell 接口"。可执行名拦不住 shell 语义（`find -exec`、`sed -i`、`tee`、重定向全都能写）。真正的只读只能由远端账号/文件系统强制。
 

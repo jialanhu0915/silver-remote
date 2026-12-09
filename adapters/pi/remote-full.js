@@ -534,7 +534,7 @@ function resolveToolTarget(state, rawPath) {
 // The model-facing declaration of what this session does and does not cover.
 export function fullSystemPromptSection(state) {
   const paragraphs = [
-    `silver-pi-remote --remote ${FULL_TIER} (profile "${state.profile}").`,
+    `silver-remote --remote ${FULL_TIER} (profile "${state.profile}").`,
     `read, write, edit, bash and your own ! / !! commands act on the remote host of that pi-remote profile, never on the local machine. The remote working directory is ${state.remoteCwd}; relative paths resolve against it and absolute paths are POSIX ("/..."). Windows paths, "~" and paths the local host would reinterpret are refused instead of being guessed at.`,
     `The local-scope tools ${NOT_PROXIED_LOCAL_TOOLS.join(", ")} are disabled in this session because they are not proxied; run remote searches through bash (grep, find, ... on the remote host). Any other tool you have (MCP servers, third-party extensions) is not proxied by this mode and may still act locally.`,
     "Nothing here starts, stops, reconnects or retries the connection: if it is gone, a human runs 'pi-remote start --profile <name>' in an interactive terminal. A failure, a non-zero exit and 255 are reported as they are and not retried, because they do not say whether the remote step already took effect.",
@@ -552,6 +552,6 @@ export function fullStatusText(state, theme) {
 }
 
 export function summarizeFullSession(state) {
-  if (state.failure) return `silver-pi-remote: ${state.failure}`;
-  return `silver-pi-remote: --remote full for profile "${state.profile}" -> remote cwd ${state.remoteCwd}; read/write/edit/bash and ! / !! run remotely (${NOT_PROXIED_LOCAL_TOOLS.join("/")} stay inactive)`;
+  if (state.failure) return `silver-remote: ${state.failure}`;
+  return `silver-remote: --remote full for profile "${state.profile}" -> remote cwd ${state.remoteCwd}; read/write/edit/bash and ! / !! run remotely (${NOT_PROXIED_LOCAL_TOOLS.join("/")} stay inactive)`;
 }
