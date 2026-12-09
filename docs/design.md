@@ -117,7 +117,7 @@ pi-remote exec    [--profile NAME] COMMAND
 |---|---|---|
 | Windows OpenSSH 不支持 ControlMaster | 确认（`ssh.exe -h` 无相关选项） | 本机 |
 | 持久通道必须由 WSL 的 ssh 持有 | 确认（WSL `OpenSSH_10.6p2`） | 本机 |
-| `wsl.exe` 每次调用都会往 stderr 打 localhost 代理告警 | 确认，`--exec` / `--` / `bash -lc` 全都有，无参数可关 | 本机 |
+| `wsl.exe` 的 localhost 代理告警 | 只在本机环境出现（WSL2 NAT 模式 + Windows 侧配置了 localhost 代理），不是工具行为，正常环境不会有；出现时无参数可关，只能带 `WSL_UTF8=1` 把它从 UTF-16LE 乱码变成 UTF-8 中文 | 本机 |
 | `wsl.exe` 退出码透传 | 确认（`exit 42` → Windows 侧 42） | 本机 |
 | PowerShell → wsl 的 TTY 透传 | 确认 `TTY-OK` | 用户实测 |
 | `wslpath -u 'C:\Users\...\known_hosts'` | → `/mnt/c/Users/.../known_hosts`，可读 | 本机 |
