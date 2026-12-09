@@ -37,11 +37,16 @@ export function buildWslArgs({ distribution, coreScriptWinPath, coreArgs }) {
   return args;
 }
 
+// wsl.exe prints its own diagnostics as UTF-16LE by default, which shows up as
+// NUL-laced mojibake. WSL_UTF8=1 switches only those messages to UTF-8; the
+// bytes of the command it runs are untouched. An explicit user value wins.
+const WSL_ENV = { WSL_UTF8: process.env.WSL_UTF8 ?? "1" };
+
 export function runWsl(spawn, args, { stdio = "inherit" } = {}) {
   return new Promise((resolve, reject) => {
     let child;
     try {
-      child = spawn(WSL_EXE, args, { shell: false, stdio });
+      child = spawn(WSL_EXE, args, { shell: false, stdio, env: { ...process.env, ...WSL_ENV } });
     } catch (err) {
       reject(new CliError(`cannot run ${WSL_EXE}: ${err.message}`));
       return;
