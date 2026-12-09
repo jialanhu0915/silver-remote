@@ -1,6 +1,18 @@
 English | [中文](README.zh-CN.md)
 
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![Node >= 20](https://img.shields.io/badge/node-%3E%3D20-green)](https://nodejs.org)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%2B%20WSL2-0078D4)](#prerequisites)
+[![Pi >= 1.8.0](https://img.shields.io/badge/pi-%3E%3D1.8.0-8A2BE2)](https://github.com/earendil-works/pi-coding-agent)
+
 # silver-remote — one reusable SSH channel on Windows + WSL (with a Pi adapter)
+
+```
+caller (anything)            Windows CLI               WSL core            remote host
+────────────────             ───────────               ────────            ───────────
+Python · Node · Pi  ──▶  bin/pi-remote  ──▶  wsl.exe  ──▶  pi-remote-core ──▶ ssh master ──▶ sshd
+                         argv · stdio                0700 run dir         reused, never reconnects
+```
 
 Status: **implemented and accepted offline** (`node --test`; no network, no real host, no model calls). This file is the entry point and the essentials; details are under "Docs" and everything unverified is in [docs/testing.md](docs/testing.md).
 

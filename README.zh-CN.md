@@ -1,6 +1,18 @@
 [English](README.md) | 中文
 
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![Node >= 20](https://img.shields.io/badge/node-%3E%3D20-green)](https://nodejs.org)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%2B%20WSL2-0078D4)](#前置条件)
+[![Pi >= 1.8.0](https://img.shields.io/badge/pi-%3E%3D1.8.0-8A2BE2)](https://github.com/earendil-works/pi-coding-agent)
+
 # silver-remote — Windows + WSL 上一条可复用的 SSH 通道（含 Pi 适配器）
+
+```
+调用方（任意生态）          Windows CLI               WSL 内核              远端主机
+───────────           ───────────               ────────              ────────
+Python · Node · Pi  ──▶  bin/pi-remote  ──▶  wsl.exe  ──▶  pi-remote-core ──▶ ssh master ──▶ sshd
+                         argv · stdio                0700 运行目录         只复用，不重连
+```
 
 状态：**已实现，并通过离线验收**（`node --test`，无网络、无真实主机、不调用模型）。本文是入口与要点；细节见「文档」，未验证项见 [`docs/testing.md`](docs/testing.md)。
 
