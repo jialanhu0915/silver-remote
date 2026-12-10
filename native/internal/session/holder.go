@@ -88,8 +88,15 @@ func Run(opts Options) error {
 		return err
 	}
 
-	// Readiness is announced only now: authenticated connection plus protected
-	// listener. Nothing is reported to `start` before both exist.
+	stopServer, err := ipc.Listen(ipc.StopPipeName(opts.Profile.User, opts.Profile.Host, opts.Profile.Port), 1, h.serveStopConn)
+	if err != nil {
+		_ = client.Close()
+		_ = server.Close()
+		return err
+	}
+	defer stopServer.Close()
+
+	// Both protected listeners are ready before the launcher receives READY.
 	if opts.Ready != nil {
 		if err := opts.Ready(); err != nil {
 			_ = client.Close()
@@ -162,11 +169,27 @@ func (h *holder) watchTransport() {
 	h.beginStop("ssh connection closed: " + err.Error())
 }
 
-func (h *holder) serveConn(conn *ipc.Conn) {
+func (h *holder) serveStopConn(conn *ipc.Conn) {
 	var req ipc.Request
-	if err := conn.ReadJSON(&req); err != nil {
+	if err := conn.ReadRequest(&req); err != nil {
 		return
 	}
+	if req.Op != ipc.OpStop {
+		_ = conn.WriteJSON(ipc.Event{Event: ipc.EventError, Message: "reserved for stop"})
+		return
+	}
+	h.dispatchRequest(conn, req)
+}
+
+func (h *holder) serveConn(conn *ipc.Conn) {
+	var req ipc.Request
+	if err := conn.ReadRequest(&req); err != nil {
+		return
+	}
+	h.dispatchRequest(conn, req)
+}
+
+func (h *holder) dispatchRequest(conn *ipc.Conn, req ipc.Request) {
 	h.mu.Lock()
 	if h.state != stateStopped {
 		h.responders++
@@ -178,6 +201,8 @@ func (h *holder) serveConn(conn *ipc.Conn) {
 		h.serveExec(conn, req.Argv)
 	case ipc.OpWatch:
 		h.serveWatch(conn)
+	case ipc.OpStatus:
+		h.serveStatus(conn)
 	case ipc.OpStop:
 		h.serveStop(conn)
 	default:
@@ -221,14 +246,18 @@ func (h *holder) serveExec(conn *ipc.Conn, argv []string) {
 		_ = conn.WriteJSON(ipc.Event{Event: ipc.EventExit, Exit: &exit})
 		return
 	}
-	// The prototype has no PTY and forwards no stdin, so remote output is
-	// discarded rather than buffered or logged.
-	remote.Stdout = nil
-	remote.Stderr = nil
-	err = remote.Run(command.Command)
-	exit := ClassifyExit(err)
+	exit := runExec(remote, conn, command.Command)
 	h.complete(command, exit, time.Since(started))
 	_ = conn.WriteJSON(ipc.Event{Event: ipc.EventExit, Exit: &exit})
+}
+
+func (h *holder) serveStatus(conn *ipc.Conn) {
+	h.mu.Lock()
+	running := h.state == stateRunning
+	h.mu.Unlock()
+	if err := conn.WriteJSON(ipc.Event{Event: ipc.EventStatus, Running: running}); err != nil {
+		return
+	}
 }
 
 func (h *holder) serveWatch(conn *ipc.Conn) {

@@ -41,7 +41,7 @@ Python · Node · Pi  ──▶  bin/pi-remote  ──▶  wsl.exe  ──▶  p
 
 ### 前置条件
 
-- Windows + WSL2，且 WSL 发行版内有 `ssh`、`sha256sum`、`wslpath`（OpenSSH 客户端）
+- Windows x64。解压发行包后，在 `[profiles.work]` 内设置 `backend = "native"` 即可使用随包提供的 Windows helper。省略 `backend` 会使用 WSL2，此时发行版内需要 `ssh`、`sha256sum` 和 `wslpath`。
 - Node.js >= 20（不需要安装任何依赖，`package.json` 无 `dependencies`）
 
 ### 配置
@@ -63,6 +63,10 @@ node bin/pi-remote --help
 ```
 
 退出码、`persist` 与 `255` 的含糊性见 [`docs/usage.md`](docs/usage.md)。
+
+### 本地 stdio MCP
+
+运行 `node bin/pi-remote-mcp --profile work` 启动本地 stdio MCP 服务，仅暴露绑定到所选 profile 的 `remote_exec` 工具。请先手动运行 `pi-remote start --profile work`；MCP 不负责认证、连接、重试或回退。工具通过公开 CLI 执行命令，持续排空 stdout/stderr，并将每路展示输出限制为末尾 64 KiB。超时或中断会报告远端结果未知，不自动重试。
 
 ### 在 Pi 里使用
 

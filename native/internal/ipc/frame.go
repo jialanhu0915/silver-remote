@@ -1,17 +1,29 @@
 //go:build windows
 
 // Package ipc is the local control channel between the detached holder and the
-// pi-remote commands. It is a Windows byte-mode named pipe: one JSON line in,
-// JSON lines out. Only the current local Windows user may connect, remote
-// clients are rejected by the kernel, and the password never travels here.
+// pi-remote commands. A Windows byte-mode named pipe carries newline-delimited
+// JSON frames in both directions. Only the current local Windows user may
+// connect. Authentication uses a separate inherited pipe.
 package ipc
 
 // Request operations.
 const (
-	OpExec  = "exec"
-	OpWatch = "watch"
-	OpStop  = "stop"
+	OpExec   = "exec"
+	OpWatch  = "watch"
+	OpStop   = "stop"
+	OpStatus = "status"
 )
+
+// StreamChunk bounds local exec stream frames to keep control-channel memory bounded.
+const StreamChunk = 16 << 10
+
+// StreamFrame carries one bounded stdin chunk. EOF is explicit so an
+// empty stdin stream is distinct from an incomplete transport.
+type StreamFrame struct {
+	Stream string `json:"stream"`
+	Data   []byte `json:"data,omitempty"`
+	EOF    bool   `json:"eof,omitempty"`
+}
 
 // Event kinds.
 const (
@@ -23,6 +35,9 @@ const (
 	EventGap      = "gap"
 	EventExit     = "exit"
 	EventError    = "error"
+	EventStatus   = "status"
+	EventStdout   = "stdout"
+	EventStderr   = "stderr"
 )
 
 // Exit kinds for one command.
@@ -37,7 +52,7 @@ const (
 	ExitNotStarted = "not-started"
 )
 
-// Request is the single frame a client sends.
+// Request is the first frame a client sends.
 type Request struct {
 	Op   string   `json:"op"`
 	Argv []string `json:"argv,omitempty"`
@@ -73,4 +88,6 @@ type Event struct {
 	Dropped   int       `json:"dropped,omitempty"`
 	Reason    string    `json:"reason,omitempty"`
 	Message   string    `json:"message,omitempty"`
+	Running   bool      `json:"running,omitempty"`
+	Data      []byte    `json:"data,omitempty"`
 }

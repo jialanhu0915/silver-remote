@@ -156,6 +156,17 @@ test("start with wsl_distribution selects it explicitly and the profile persist"
   assert.equal(call.args[call.args.indexOf("--persist") + 1], "30s");
 });
 
+test("explicit wsl uses the same kernel and rejects watch before spawning", async (t) => {
+  const spawn = fakeSpawn();
+  const d = deps(t, { spawn, toml: PROFILE_TOML + 'backend = "wsl"\n' });
+  d.nativeProbe = assert.fail;
+  assert.equal(await main(["status"], d), 0);
+  assert.equal(spawn.calls[0].command, "wsl.exe");
+  assert.equal(await main(["watch"], d), 2);
+  assert.match(d.stderr.text, /'watch' is only supported by the native backend/);
+  assert.equal(spawn.calls.length, 1);
+});
+
 test("a missing distribution fails and never falls back to another one", async (t) => {
   const spawn = fakeSpawn({ code: 4294967295 });
   const d = deps(t, { spawn });

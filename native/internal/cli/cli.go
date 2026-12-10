@@ -8,6 +8,7 @@ package cli
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -26,12 +27,14 @@ const (
 	ExitOK      = 0
 	ExitFailure = 1
 	ExitUsage   = 2
+	Version     = "pi-remote-native 0.1.0"
 )
 
 const usage = `pi-remote (native Windows prototype) - one SSH connection, reused locally
 
 Usage:
-  pi-remote start [--profile NAME]
+  pi-remote start [--profile NAME] [--persist TIME]
+  pi-remote status [--profile NAME]
   pi-remote watch [--profile NAME]
   pi-remote exec  [--profile NAME] -- COMMAND [ARG...]
   pi-remote stop  [--profile NAME]
@@ -39,14 +42,16 @@ Usage:
 
 Commands:
   start   Ask for the password on this console (no echo), verify the host key
-          against the profile's known_hosts file, open one SSH connection, start
-          a detached holder, then watch it. Requires an interactive console.
+          against the profile's known_hosts file, open one SSH connection, and
+          return once the detached holder is ready. Requires an interactive console.
+  status  Query the existing holder without opening an SSH connection. Exit 0
+          when it is running, or non-zero when it is unavailable.
   watch   Print the holder's events: the commands that are running now, the ones
           that start or finish, and the end of the session. Safe to run at any
           time; a late watcher first receives the commands already running.
   exec    Run one command through the existing connection. Never opens a
-          connection, never retries. Exit status is the remote status; 255 means
-          the remote status is unknown.
+          connection, never retries. Returns the remote exit status. An incomplete
+          stream or unknown status produces a diagnostic and exits 255.
   stop    Reject new commands, close SSH, and report only after the connection
           is closed. Works while a command or a watcher is active.
 
@@ -55,6 +60,8 @@ Options:
                    only defined profile. The target (user@host:port) is always
                    taken from the profile; no ssh_config alias and no local user
                    name is used.
+  --persist TIME   start only. Override this start's idle timeout (ssh time
+                   syntax, or yes/no); it is passed to the detached holder.
   --               Ends option parsing for exec; everything after it is argv.
 
 Config: config.toml beside this executable, or the file named by
@@ -70,15 +77,15 @@ Semantics of this prototype (differs from the WSL version):
     environment, a file, an event, or the named pipe.
   * The host key is checked with the profile's known_hosts before any password
     is sent; an unknown or changed key aborts the start.
-  * Ctrl+C in start/watch stops that session. Closing the console does not: it
+  * Ctrl+C in watch stops that session. Closing the console does not: it
     only detaches the watcher and the holder keeps the connection until stop,
     the idle timeout, or the connection dies.
   * persist is an idle timeout, used as configured: yes disables it, no expires
     as soon as nothing is running and no watcher is attached, 30m/1h30m are
     durations. A running session cannot change it; stop and start again.
-  * No PTY and no stdin forwarding: exec runs a plain SSH command channel and
-    discards remote output, so interactive programs are not supported and are
-    not attempted. Output is not available through watch either.
+  * No PTY: exec runs a plain SSH command channel, streams stdin through EOF,
+    and forwards stdout/stderr separately as raw bytes. Interactive programs are
+    not supported; output is not available through watch either.
   * Everything after -- is single-quoted per argument and handed to the remote
     shell as one command string, exactly like the WSL front end (a
     POSIX-compatible remote shell is assumed; argv boundaries are preserved by
@@ -92,7 +99,9 @@ type invocation struct {
 	profile    string
 	execArgv   []string
 	configPath string
+	persist    string
 	help       bool
+	version    bool
 }
 
 func parse(argv []string) (invocation, error) {
@@ -102,7 +111,9 @@ func parse(argv []string) (invocation, error) {
 	args := append([]string(nil), argv...)
 	parsed := invocation{command: args[0]}
 	switch parsed.command {
-	case "start", "watch", "exec", "stop", "holder":
+	case "start", "status", "watch", "exec", "stop", "holder":
+	case "--version":
+		return invocation{version: true}, nil
 	case "--help", "-h", "help":
 		parsed.help = true
 		parsed.command = ""
@@ -131,6 +142,18 @@ func parse(argv []string) (invocation, error) {
 				return invocation{}, err
 			}
 			parsed.profile, args = value, rest
+		case arg == "--persist":
+			if parsed.command != "start" && parsed.command != "holder" {
+				return invocation{}, fmt.Errorf("--persist is only valid for 'start'")
+			}
+			value, rest, err := takeValue(args, "--persist")
+			if err != nil {
+				return invocation{}, err
+			}
+			if _, _, err := config.ParseIdle(value); err != nil {
+				return invocation{}, fmt.Errorf("invalid --persist value %q: %w", value, err)
+			}
+			parsed.persist, args = value, rest
 		case arg == "--config":
 			if parsed.command != "holder" {
 				return invocation{}, fmt.Errorf("--config is internal to the holder")
@@ -182,6 +205,10 @@ func Main(argv []string) int {
 		fmt.Fprintln(os.Stderr, "pi-remote: run 'pi-remote --help' for usage.")
 		return ExitUsage
 	}
+	if parsed.version {
+		fmt.Println(Version)
+		return ExitOK
+	}
 	if parsed.help {
 		fmt.Print(usage)
 		return ExitOK
@@ -209,11 +236,20 @@ func Main(argv []string) int {
 
 	switch parsed.command {
 	case "start":
+		if parsed.persist != "" {
+			profile.Persist = parsed.persist
+		}
 		return runStart(executable, configPath, profile)
+	case "status":
+		if err := launch.Status(profile); err != nil {
+			fmt.Fprintf(os.Stderr, "pi-remote: %v\n", err)
+			return ExitFailure
+		}
+		return ExitOK
 	case "watch":
 		return watch(profile)
 	case "exec":
-		return launch.Exec(profile, parsed.execArgv, os.Stderr)
+		return launch.Exec(profile, parsed.execArgv, os.Stdin, os.Stdout, os.Stderr)
 	case "stop":
 		if err := launch.Stop(profile); err != nil {
 			fmt.Fprintf(os.Stderr, "pi-remote: %v\n", err)
@@ -227,6 +263,13 @@ func Main(argv []string) int {
 }
 
 func runStart(executable, configPath string, profile config.Profile) int {
+	if err := launch.Status(profile); err == nil {
+		fmt.Printf("pi-remote: session for profile '%s' is already running\n", profile.Name)
+		return ExitOK
+	} else if !errors.Is(err, ipc.ErrNoSession) {
+		fmt.Fprintf(os.Stderr, "pi-remote: %v\n", err)
+		return ExitFailure
+	}
 	if profile.WSLDistribution != "" {
 		fmt.Fprintf(os.Stderr, "pi-remote: note: profile '%s' sets wsl_distribution, which the native prototype ignores\n", profile.Name)
 	}
@@ -240,6 +283,7 @@ func runStart(executable, configPath string, profile config.Profile) int {
 		ConfigPath: configPath,
 		Profile:    profile,
 		Password:   password,
+		Persist:    profile.Persist,
 		Out:        os.Stderr,
 	})
 	if err != nil {
@@ -248,8 +292,8 @@ func runStart(executable, configPath string, profile config.Profile) int {
 	}
 	fmt.Printf("pi-remote: connected to %s (profile '%s', holder pid %d, session %s)\n",
 		profile.Target(), profile.Name, pid, ipc.SessionID(profile.User, profile.Host, profile.Port))
-	fmt.Println("pi-remote: closing this console only detaches the watcher; Ctrl+C stops the session")
-	return watch(profile)
+	fmt.Println("pi-remote: holder is ready; run 'pi-remote watch' to observe this session")
+	return ExitOK
 }
 
 func watch(profile config.Profile) int {
@@ -269,6 +313,9 @@ func runHolder(parsed invocation) int {
 	profile, err := cfg.Resolve(parsed.profile, true)
 	if err != nil {
 		return holderFailed(err)
+	}
+	if parsed.persist != "" {
+		profile.Persist = parsed.persist
 	}
 	password, err := readPasswordLine(os.Stdin)
 	if err != nil {

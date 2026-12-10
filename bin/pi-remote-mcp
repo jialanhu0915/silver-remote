@@ -1,0 +1,11 @@
+#!/usr/bin/env node
+// Newline-delimited stdio MCP server. Usage: pi-remote-mcp --profile NAME
+import { parseProfileArgs, runStdioMcp } from "../adapters/mcp/server.js";
+
+try {
+  const profile = parseProfileArgs(process.argv.slice(2));
+  await runStdioMcp({ profile });
+} catch (error) {
+  process.stderr.write(`pi-remote-mcp: ${error?.message ?? String(error)}\n`);
+  process.exitCode = 2;
+}

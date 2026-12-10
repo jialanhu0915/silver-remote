@@ -1,6 +1,7 @@
 default_profile = "work"
 
 [profiles.work]
+# backend = "native"                 # Windows x64 bundle; omit for WSL
 # wsl_distribution = "Your-Distro"     # optional: omit to use the WSL default distro
 user = "<remote-user>"
 host = "<remote-host>"

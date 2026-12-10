@@ -3,10 +3,11 @@
   "version": "0.1.0",
   "private": true,
   "license": "MIT",
-  "description": "Reusable SSH master connection held inside WSL, driven from a Windows Node CLI, plus an optional Pi extension adapter that calls that CLI.",
+  "description": "Reusable native or WSL SSH sessions for Windows, with a public CLI, Pi adapter and local stdio MCP server.",
   "type": "module",
   "bin": {
-    "pi-remote": "bin/pi-remote"
+    "pi-remote": "bin/pi-remote",
+    "pi-remote-mcp": "bin/pi-remote-mcp"
   },
   "pi": {
     "extensions": ["./adapters/pi/index.js"]

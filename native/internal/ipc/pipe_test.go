@@ -3,6 +3,7 @@
 package ipc
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"strings"
@@ -29,7 +30,7 @@ func TestSessionIDIsIdentityDerived(t *testing.T) {
 	if len(base) != 32 {
 		t.Fatalf("SessionID length = %d", len(base))
 	}
-	if name := PipeName("alice", "example.invalid", 22); name != `\\.\pipe\silver-remote-native-v1-`+base {
+	if name := PipeName("alice", "example.invalid", 22); name != `\\.\pipe\silver-remote-native-v2-`+base {
 		t.Fatalf("PipeName = %q", name)
 	}
 }
@@ -70,6 +71,67 @@ func TestListenDialRoundTrip(t *testing.T) {
 	}
 	if event.Event != EventStopped || event.Reason != OpStop {
 		t.Fatalf("unexpected event: %+v", event)
+	}
+}
+
+func TestControlRequestLimit(t *testing.T) {
+	const request = `{"op":"stop"}`
+	pad := strings.Repeat(" ", maxRequestBytes-len(request)-1)
+	for _, tc := range []struct {
+		name, wire string
+		oversize   bool
+	}{
+		{"exactly at limit", request + pad + "\n", false},
+		{"one byte over", request + pad + " \n", true},
+		{"no delimiter", strings.Repeat(" ", maxRequestBytes), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := Conn{reader: bufio.NewReaderSize(strings.NewReader(tc.wire), 2*StreamChunk)}
+			var req Request
+			err := c.ReadRequest(&req)
+			if tc.oversize {
+				if !errors.Is(err, ErrRequestTooLarge) {
+					t.Fatalf("got %v, want request size error", err)
+				}
+			} else if err != nil || req.Op != OpStop {
+				t.Fatalf("got %+v, %v", req, err)
+			}
+		})
+	}
+	// No handle is needed: a local oversized request must fail before WriteFile.
+	if err := (&Conn{}).WriteJSON(Request{Op: OpExec, Argv: []string{pad}}); !errors.Is(err, ErrRequestTooLarge) {
+		t.Fatalf("oversized send: %v", err)
+	}
+}
+
+// A client can fill the budget without ever closing its pipe or sending a
+// delimiter. The holder must return the size error while that client is open.
+func TestUnterminatedRequestRejectedWhilePeerIsOpen(t *testing.T) {
+	result := make(chan error, 1)
+	name := PipeName("frame", "limit", 1)
+	server, err := Listen(name, 1, func(c *Conn) {
+		var req Request
+		result <- c.ReadRequest(&req)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	client, err := Dial(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if _, err := client.Write([]byte(strings.Repeat(" ", maxRequestBytes))); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-result:
+		if !errors.Is(err, ErrRequestTooLarge) {
+			t.Fatalf("size error: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("reader waited for EOF or delimiter beyond the request budget")
 	}
 }
 

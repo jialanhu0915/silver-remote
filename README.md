@@ -41,8 +41,8 @@ Naming: the project is `silver-remote`; **the CLI command is still `pi-remote`**
 
 ### Prerequisites
 
-- Windows + WSL2, with `ssh`, `sha256sum` and `wslpath` inside the WSL distribution (OpenSSH client)
-- Node.js >= 20 (nothing to install; `package.json` has no `dependencies`)
+- Windows x64 and Node.js >= 20 (no npm dependencies)
+- WSL2 with `ssh`, `sha256sum` and `wslpath` for profiles using the default `wsl` backend. Profiles set to `backend = "native"` use the packaged helper and do not need WSL.
 
 ### Configure
 
@@ -51,6 +51,8 @@ The repository only ships `config.example.toml` (it is never read automatically)
 ```powershell
 Copy-Item ./config.example.toml ./config.toml
 ```
+
+For a Windows x64 release bundle, unzip it to a writable directory, copy `config.example.toml` to `config.toml`, and edit that profile. Existing profiles default to WSL. To use the bundled Windows SSH helper instead, add `backend = "native"` under the selected `[profiles.NAME]`. The helper is version-checked by `pi-remote`; do not replace it with a build from another release. Start authentication from an interactive Windows terminal. The helper prompts for a password without echoing it.
 
 ### Channel commands
 
@@ -63,6 +65,10 @@ node bin/pi-remote --help
 ```
 
 Exit codes, `persist` and the ambiguity of `255`: [`docs/usage.md`](docs/usage.md) (in Chinese).
+
+### Local stdio MCP
+
+Run `node bin/pi-remote-mcp --profile work` as a local stdio MCP server. It exposes one `remote_exec` tool bound to that selected profile. Start the session yourself with `pi-remote start --profile work`; MCP never authenticates, connects, retries, or falls back. The tool invokes the public CLI, drains both output streams, and limits returned presentation to the last 64 KiB per stream. A timeout or interruption reports an unknown outcome and does not retry.
 
 ### In Pi
 

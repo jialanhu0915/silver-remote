@@ -28,9 +28,14 @@ const (
 	CommandExit7 = "probe-exit-7"
 	// CommandEcho prints its single argument, for argv boundary checks.
 	CommandEcho = "probe-echo"
+	// These two probes share one in-memory file per fixture server.
+	CommandStore   = "probe-store"
+	CommandLoad    = "probe-load"
+	CommandStreams = "probe-streams"
 	// CommandSlow keeps running until the connection closes (natural end after
 	// SlowDuration), so a test can stop it before it finishes on its own.
-	CommandSlow = "probe-slow"
+	CommandSlow         = "probe-slow"
+	CommandWaitAfterEOF = "probe-wait-after-eof"
 )
 
 // SlowDuration is the natural run time of CommandSlow.
@@ -67,6 +72,7 @@ type Server struct {
 	pty      int
 	closed   int
 	execs    []*Exec
+	file     []byte
 	slowSeen bool
 	slowOnce sync.Once
 	slowCh   chan struct{}
@@ -164,6 +170,13 @@ func KnownHostsLine(host string, port int, key ssh.PublicKey) string {
 	return fmt.Sprintf("[%s]:%d %s", host, port, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key))))
 }
 
+// StoredFile returns a snapshot of the fixture file for transport assertions.
+func (s *Server) StoredFile() []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]byte(nil), s.file...)
+}
+
 // Counts reports accepted TCP connections, successful authentications and pty
 // requests seen so far.
 func (s *Server) Counts() (tcp, auth, pty int) {
@@ -238,8 +251,7 @@ func (s *Server) serve(conn net.Conn, config *ssh.ServerConfig) {
 	}
 	defer sshConn.Close()
 	// The transport is the only reliable "client went away" signal here: the
-	// pi-remote holder half-closes stdin immediately (it forwards none), so a
-	// channel read returns EOF while the command is still running.
+	// caller can close stdin while the command is still running.
 	transportClosed := make(chan struct{})
 	defer close(transportClosed)
 	go ssh.DiscardRequests(requests)
@@ -293,19 +305,64 @@ func (s *Server) run(channel ssh.Channel, raw string, transportClosed <-chan str
 	switch {
 	case exec.ParseErr != nil:
 		sendExitStatus(channel, 1)
-	case len(exec.Argv) == 1 && exec.Argv[0] == CommandMarker:
+	case len(exec.Argv) == 1 && exec.Argv[0] == CommandMarker,
+		len(exec.Argv) == 3 && exec.Argv[0] == "sh" && exec.Argv[1] == "-c" && exec.Argv[2] == CommandMarker:
 		_, _ = io.WriteString(channel, "marker\n")
 		sendExitStatus(channel, 0)
+	case len(exec.Argv) == 1 && exec.Argv[0] == CommandStore:
+		const limit = 64 << 10
+		data, err := io.ReadAll(io.LimitReader(channel, limit+1))
+		if err != nil || len(data) > limit {
+			sendExitStatus(channel, 1)
+			break
+		}
+		s.mu.Lock()
+		s.file = data
+		s.mu.Unlock()
+		sendExitStatus(channel, 0)
+	case len(exec.Argv) == 1 && exec.Argv[0] == CommandStreams:
+		buf := make([]byte, 32<<10)
+		for {
+			n, err := channel.Read(buf)
+			if n > 0 {
+				_, _ = channel.Write(buf[:n])
+				for i := range buf[:n] {
+					buf[i] = ^buf[i]
+				}
+				_, _ = channel.Stderr().Write(buf[:n])
+			}
+			if err != nil {
+				break
+			}
+		}
+		sendExitStatus(channel, 7)
+	case len(exec.Argv) == 1 && exec.Argv[0] == CommandLoad:
+		s.mu.Lock()
+		data := s.file
+		s.mu.Unlock()
+		if _, err := channel.Write(data); err != nil {
+			sendExitStatus(channel, 1)
+			break
+		}
+		sendExitStatus(channel, 0)
+	case len(exec.Argv) == 1 && exec.Argv[0] == "probe-exit-255":
+		_, _ = channel.Write([]byte{0, 0xff})
+		_, _ = channel.Stderr().Write([]byte{0xfe, 0})
+		sendExitStatus(channel, 255)
 	case len(exec.Argv) == 1 && exec.Argv[0] == CommandExit7:
 		sendExitStatus(channel, 7)
 	case len(exec.Argv) == 2 && exec.Argv[0] == CommandEcho:
 		_, _ = io.WriteString(channel, exec.Argv[1]+"\n")
 		sendExitStatus(channel, 0)
+	case len(exec.Argv) == 1 && exec.Argv[0] == CommandWaitAfterEOF:
+		_, _ = io.Copy(io.Discard, channel)
+		_, _ = io.WriteString(channel, "received EOF\n")
+		<-transportClosed
 	case len(exec.Argv) == 1 && exec.Argv[0] == CommandSlow:
+		_, _ = io.WriteString(channel, "partial stream\x00\xff")
 		s.slowOnce.Do(func() { close(s.slowCh) })
 		// Keep running until the client's transport dies (the natural end is
-		// SlowDuration). The channel itself is not a usable signal: the holder
-		// half-closes stdin as soon as the command starts.
+		// SlowDuration). A stdin EOF alone does not end this command.
 		select {
 		case <-transportClosed:
 			s.finishExec(exec, true)

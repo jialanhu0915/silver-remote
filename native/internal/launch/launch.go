@@ -36,8 +36,12 @@ const (
 
 // HolderArgs is exactly what the detached process is started with. The password
 // is not part of it: it reaches the holder on an inherited anonymous pipe.
-func HolderArgs(configPath, profileName string) []string {
-	return []string{"holder", "--config", configPath, "--profile", profileName}
+func HolderArgs(configPath, profileName, persist string) []string {
+	args := []string{"holder", "--config", configPath, "--profile", profileName}
+	if persist != "" {
+		args = append(args, "--persist", persist)
+	}
+	return args
 }
 
 // StartOptions describes one `start`.
@@ -47,6 +51,9 @@ type StartOptions struct {
 	Exe        string
 	ConfigPath string
 	Profile    config.Profile
+	// Persist is the effective timeout for this holder. It is passed explicitly
+	// so a start override survives after the launcher exits.
+	Persist string
 	// Password is handed to the detached holder in memory, over a private
 	// pipe, and is never written anywhere.
 	Password string
@@ -89,7 +96,11 @@ func Start(opts StartOptions) (pid int, err error) {
 		diagOut.Close()
 	}()
 
-	command := exec.Command(opts.Exe, HolderArgs(opts.ConfigPath, opts.Profile.Name)...)
+	persist := opts.Persist
+	if persist == "" {
+		persist = opts.Profile.Persist
+	}
+	command := exec.Command(opts.Exe, HolderArgs(opts.ConfigPath, opts.Profile.Name, persist)...)
 	command.Stdin = passwordIn
 	command.Stdout = statusOut
 	command.Stderr = diagOut
@@ -241,51 +252,40 @@ func Watch(ctx context.Context, profile config.Profile, out, errOut io.Writer) i
 	}
 }
 
-// Exec runs one command through the existing connection and returns its exit
-// status. Exit 255 means the remote status is unknown; the caller must not
-// retry.
-func Exec(profile config.Profile, argv []string, errOut io.Writer) int {
-	name := ipc.PipeName(profile.User, profile.Host, profile.Port)
-	conn, err := ipc.Dial(name)
+// Stop asks the holder to reject new work, close SSH, and then report. It
+// returns nil only after the holder confirmed the connection is closed.
+// Status checks the existing local holder only. It never reads known_hosts or
+// opens an SSH connection.
+func Status(profile config.Profile) error {
+	conn, err := ipc.Dial(ipc.PipeName(profile.User, profile.Host, profile.Port))
 	if err != nil {
-		reportNoSession(err, profile, errOut)
-		fmt.Fprintln(errOut, "pi-remote: the command was not started")
-		return 1
+		if errors.Is(err, ipc.ErrNoSession) {
+			return fmt.Errorf("%w for profile '%s' (%s)", ipc.ErrNoSession, profile.Name, profile.Target())
+		}
+		return fmt.Errorf("cannot query session for profile '%s' (%s): %w", profile.Name, profile.Target(), err)
 	}
 	defer conn.Close()
-	if err := conn.WriteJSON(ipc.Request{Op: ipc.OpExec, Argv: argv}); err != nil {
-		fmt.Fprintf(errOut, "pi-remote: the session closed before the command could be sent (%v); the command was not started\n", err)
-		return 1
+	if err := conn.WriteJSON(ipc.Request{Op: ipc.OpStatus}); err != nil {
+		return fmt.Errorf("cannot query session status: %w", err)
 	}
 	var event ipc.Event
 	if err := conn.ReadJSON(&event); err != nil {
-		fmt.Fprintf(errOut, "pi-remote: the session ended before the holder answered (%v); whether the command ran is unknown, so it is not retried\n", err)
-		return 255
+		return fmt.Errorf("cannot read session status: %w", err)
 	}
-	if event.Exit == nil {
-		fmt.Fprintf(errOut, "pi-remote: the holder sent an unexpected frame %q; the outcome is unknown\n", event.Event)
-		return 255
+	if event.Event != ipc.EventStatus || !event.Running {
+		return fmt.Errorf("session for profile '%s' (%s) is unavailable", profile.Name, profile.Target())
 	}
-	switch event.Exit.Kind {
-	case ipc.ExitStatus:
-		if event.Exit.Code != 0 {
-			fmt.Fprintf(errOut, "pi-remote: remote exit status %d\n", event.Exit.Code)
-		}
-		return event.Exit.Code
-	case ipc.ExitNotStarted:
-		fmt.Fprintf(errOut, "pi-remote: %s\n", event.Exit.Message)
-		return 1
-	default:
-		fmt.Fprintf(errOut, "pi-remote: %s\n", event.Exit.Message)
-		return 255
-	}
+	return nil
 }
 
-// Stop asks the holder to reject new work, close SSH, and then report. It
-// returns nil only after the holder confirmed the connection is closed.
 func Stop(profile config.Profile) error {
 	name := ipc.PipeName(profile.User, profile.Host, profile.Port)
 	conn, err := ipc.Dial(name)
+	// Busy is reported before sending any request. Only stop may use the
+	// reserved listener, and both paths verify the server's identity.
+	if errors.Is(err, ipc.ErrBusy) {
+		conn, err = ipc.Dial(ipc.StopPipeName(profile.User, profile.Host, profile.Port))
+	}
 	if err != nil {
 		if errors.Is(err, ipc.ErrNoSession) {
 			return fmt.Errorf("no session for profile '%s' (%s); run: pi-remote start --profile %s", profile.Name, profile.Target(), profile.Name)

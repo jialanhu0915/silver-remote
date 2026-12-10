@@ -24,7 +24,7 @@ import (
 // pipePrefix names the control channel. The suffix is derived from the target
 // identity, never from the profile name, so a profile that now points at a
 // different target does not silently reuse a session opened for another one.
-const pipePrefix = `\\.\pipe\silver-remote-native-v1-`
+const pipePrefix = `\\.\pipe\silver-remote-native-v2-`
 
 // ErrNoSession means no holder is listening for this target.
 var ErrNoSession = errors.New("no session")
@@ -44,16 +44,21 @@ func PipeName(user, host string, port int) string {
 	return pipePrefix + SessionID(user, host, port)
 }
 
+// StopPipeName reserves a separate listener for stop when all ordinary slots are busy.
+func StopPipeName(user, host string, port int) string {
+	return PipeName(user, host, port) + "-stop"
+}
+
 // Conn is one named-pipe connection. Reads and writes use synchronous wrappers
 // around overlapped I/O so Close can cancel pending operations safely.
 type Conn struct {
 	handle windows.Handle
 
+	writeMu sync.Mutex
 	mu      sync.Mutex
 	closed  bool
 	pending sync.WaitGroup
 	reader  *bufio.Reader
-	dec     *json.Decoder
 }
 
 // operation starts overlapped I/O while holding the close lock. Close can then
@@ -142,13 +147,58 @@ func (c *Conn) Write(p []byte) (int, error) {
 	return written, nil
 }
 
-// ReadJSON decodes the next JSON frame.
-func (c *Conn) ReadJSON(v any) error {
-	if c.dec == nil {
-		c.reader = bufio.NewReaderSize(c, 4096)
-		c.dec = json.NewDecoder(c.reader)
+// Both readers share buffered bytes: stdin can arrive in the same pipe read
+// as the initial exec request. A base64 StreamChunk plus its JSON envelope
+// fits within 2*StreamChunk, irrespective of total stream length.
+func (c *Conn) frameReader() *bufio.Reader {
+	if c.reader == nil {
+		c.reader = bufio.NewReaderSize(c, 2*StreamChunk)
 	}
-	return c.dec.Decode(v)
+	return c.reader
+}
+
+// Limits include the newline delimiter. A watch snapshot can contain eight
+// quoted commands, so its limit is larger than that of an individual request.
+const maxRequestBytes = 256 << 10
+const maxWatchEventBytes = 16 << 20
+
+var ErrRequestTooLarge = errors.New("control request exceeds 256 KiB")
+
+func (c *Conn) readBoundedJSON(v any, limit int, tooLarge error) error {
+	var line []byte
+	r := c.frameReader()
+	for {
+		part, err := r.ReadSlice('\n')
+		if len(part) > limit-len(line) || (len(part) == limit-len(line) && err != nil) {
+			return tooLarge
+		}
+		if err == nil && len(line) == 0 {
+			return json.Unmarshal(part, v)
+		}
+		line = append(line, part...)
+		if err == nil {
+			return json.Unmarshal(line, v)
+		}
+		if err != bufio.ErrBufferFull {
+			return err
+		}
+	}
+}
+
+func (c *Conn) ReadRequest(req *Request) error {
+	return c.readBoundedJSON(req, maxRequestBytes, ErrRequestTooLarge)
+}
+
+func (c *Conn) ReadJSON(v any) error {
+	return c.readBoundedJSON(v, maxWatchEventBytes, errors.New("control response exceeds 16 MiB"))
+}
+
+func (c *Conn) ReadStreamJSON(v any) error {
+	line, err := c.frameReader().ReadSlice('\n')
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(line, v)
 }
 
 // WriteJSON writes one JSON frame terminated by a newline.
@@ -157,7 +207,12 @@ func (c *Conn) WriteJSON(v any) error {
 	if err != nil {
 		return err
 	}
+	if _, request := v.(Request); request && len(payload) >= maxRequestBytes {
+		return ErrRequestTooLarge
+	}
 	payload = append(payload, '\n')
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
 	_, err = c.Write(payload)
 	return err
 }
@@ -196,6 +251,21 @@ func (c *Conn) Peek() error {
 		return io.EOF
 	}
 	return err
+}
+
+// ClientProcess opens a wait-only handle while this pipe is connected. A dead
+// client's unread bytes may keep PeekNamedPipe successful during backpressure.
+func (c *Conn) ClientProcess() (windows.Handle, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return 0, io.ErrClosedPipe
+	}
+	var pid uint32
+	if err := windows.GetNamedPipeClientProcessId(c.handle, &pid); err != nil {
+		return 0, err
+	}
+	return windows.OpenProcess(windows.SYNCHRONIZE, false, pid)
 }
 
 func (c *Conn) Close() error {

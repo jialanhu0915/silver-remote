@@ -1,36 +1,37 @@
 // pi-remote command line front end (Windows side).
 //
 // Reads the profile from config.toml beside this package (or the file named by
-// PI_REMOTE_CONFIG), resolves the connection
-// parameters, and hands them to the WSL kernel as argv. The CLI itself never
-// talks to ssh and never opens a connection.
+// PI_REMOTE_CONFIG) and dispatches to its WSL or native Windows backend.
 
 import { spawn as nodeSpawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { loadConfig, resolveProfile } from "./config.js";
 import { CliError, UsageError } from "./errors.js";
+import { runNative } from "./native.js";
 import { buildWslArgs, exitCodeFor, runWsl } from "./wsl.js";
 
 export const DEFAULT_CORE_SCRIPT = fileURLToPath(
   new URL("../wsl/pi-remote-core", import.meta.url),
 );
 
-const COMMANDS = new Set(["start", "status", "exec", "stop"]);
+const COMMANDS = new Set(["start", "status", "watch", "exec", "stop"]);
 
-const USAGE = `pi-remote - one reusable SSH master connection, held inside WSL
+const USAGE = `pi-remote - one reusable SSH connection (WSL by default, native on Windows x64)
 
 Usage:
   pi-remote start  [--profile NAME] [--persist TIME]
   pi-remote status [--profile NAME]
+  pi-remote watch  [--profile NAME]
   pi-remote exec   [--profile NAME] [--] COMMAND [ARG...]
   pi-remote stop   [--profile NAME]
   pi-remote --help
 
 Commands:
-  start    Open the SSH master. Requires an interactive terminal.
+  start    Open the SSH connection and return when ready. Requires an interactive terminal.
   status   Report whether the master is alive. Exit 0 when alive, non-zero
-           otherwise (1 when there is no channel, ssh's code when it fails).
+           otherwise. On WSL: 1 when there is no channel, ssh's code when it fails.
+  watch    Native only: observe the session. Ctrl+C requests a disconnect.
   exec     Run one command through the existing master; exit with its status.
   stop     Ask the master to exit.
 
@@ -57,14 +58,15 @@ Semantics:
   start refuses to run without a TTY because the password prompt needs one.
   exec has no authentication path; run start yourself in a Windows terminal.
 
-  only start reads the profile's known_hosts file (and converts its Windows
-  path); status, stop and exec never touch it, so a missing or unreadable
-  known_hosts still lets you check or close a running master.
+  only start reads the profile's known_hosts file. WSL converts its Windows
+  path; the native backend uses the Windows path directly.
 
   Exposed commands are not a permission boundary: exec runs with the full
   rights of the SSH account behind the profile.
 
 Config: config.toml beside this package (override with PI_REMOTE_CONFIG).
+Set backend = "native" in a profile to use the packaged Windows x64 helper.
+Omitting backend or setting backend = "wsl" selects WSL.
 Format and hardening notes: see README.md.
 `;
 
@@ -182,8 +184,6 @@ export async function main(argv, deps = {}) {
   const spawn = deps.spawn ?? nodeSpawn;
   const stdout = deps.stdout ?? process.stdout;
   const stderr = deps.stderr ?? process.stderr;
-  const coreScriptPath = deps.coreScriptPath ?? env[CORE_SCRIPT_ENV] ?? DEFAULT_CORE_SCRIPT;
-  const wslStdio = deps.wslStdio ?? "inherit";
 
   let invocation;
   try {
@@ -201,12 +201,20 @@ export async function main(argv, deps = {}) {
     const profile = resolveProfile(config, invocation.profile, {
       requireKnownHosts: invocation.command === "start",
     });
+    if (profile.backend === "native") {
+      return await runNative(invocation, profile.name, config.path, {
+        env, spawn, probe: deps.nativeProbe, platform: deps.platform, arch: deps.arch,
+      });
+    }
+    if (invocation.command === "watch") {
+      throw new UsageError("'watch' is only supported by the native backend; this profile uses WSL");
+    }
     const args = buildWslArgs({
       distribution: profile.wslDistribution,
-      coreScriptWinPath: coreScriptPath,
+      coreScriptWinPath: deps.coreScriptPath ?? env[CORE_SCRIPT_ENV] ?? DEFAULT_CORE_SCRIPT,
       coreArgs: buildCoreArgs(invocation, profile),
     });
-    const result = await runWsl(spawn, args, { stdio: wslStdio });
+    const result = await runWsl(spawn, args, { stdio: deps.wslStdio ?? "inherit" });
     return exitCodeFor(result, {
       distribution: profile.wslDistribution,
       profileName: profile.name,

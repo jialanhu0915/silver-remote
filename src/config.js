@@ -6,6 +6,7 @@
 //   default_profile = "work"
 //
 //   [profiles.work]
+//   backend = "native"                  # optional: defaults to "wsl"
 //   wsl_distribution = "DistroName"     # optional: omit to use the WSL default
 //   user   = "remote-user"
 //   host   = "remote-host"
@@ -121,6 +122,10 @@ export function resolveProfile(config, requested, { requireKnownHosts = true } =
   }
 
   const where = `profile '${name}' in ${config.path}`;
+  const backend = raw.backend === undefined ? "wsl" : raw.backend;
+  if (backend !== "wsl" && backend !== "native") {
+    throw new CliError(`${where}: 'backend' must be 'wsl' or 'native' (got ${JSON.stringify(backend)})`);
+  }
   const user = requireString(raw, "user", where);
   const host = requireString(raw, "host", where);
   // The Windows known_hosts file is only read when a new master is created, so
@@ -168,7 +173,7 @@ export function resolveProfile(config, requested, { requireKnownHosts = true } =
     wslDistribution = raw.wsl_distribution;
   }
 
-  return { name, user, host, port, knownHosts, persist, wslDistribution };
+  return { name, backend, user, host, port, knownHosts, persist, wslDistribution };
 }
 
 function requireString(raw, key, where) {

@@ -72,6 +72,7 @@ test("profile resolution applies defaults and keeps literal Windows paths", (t) 
   const profile = resolveProfile(config, "work");
   assert.deepEqual(profile, {
     name: "work",
+    backend: "wsl",
     user: "test-user",
     host: "test-host",
     port: 2222,
@@ -87,6 +88,19 @@ test("profile resolution applies defaults and keeps literal Windows paths", (t) 
   assert.equal(defaults.port, DEFAULT_PORT);
   assert.equal(defaults.persist, DEFAULT_PERSIST);
   assert.equal(defaults.wslDistribution, null);
+});
+
+test("backend accepts exactly wsl or native when set", (t) => {
+  for (const value of ['"wsl"', '"native"', '"Native"', '""', '"wsl "', '"other"', 'false', '1']) {
+    const config = loadConfig({
+      [CONFIG_PATH_ENV]: writeConfig(t, PROFILE_TOML + `backend = ${value}\n`),
+    });
+    if (value === '"wsl"' || value === '"native"') {
+      assert.equal(resolveProfile(config, "work").backend, JSON.parse(value));
+    } else {
+      assert.throws(() => resolveProfile(config, "work"), /'backend' must be 'wsl' or 'native'/);
+    }
+  }
 });
 
 test("profile validation rejects unsafe or unusable values", (t) => {
